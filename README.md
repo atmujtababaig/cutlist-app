@@ -31,4 +31,4 @@ admin rights are asked. When it is done, Cutlist opens.
 - Remove it: delete the Cutlist folder (Mac: ~/Applications/Cutlist, Windows:
   %LOCALAPPDATA%\Programs\Cutlist) and its icons.
 
-Newest version: **2026.12.24.2137** ([all versions](https://github.com/atmujtababaig/cutlist-app/releases))
+Newest version: **2026.12.24.2147** ([all versions](https://github.com/atmujtababaig/cutlist-app/releases))
