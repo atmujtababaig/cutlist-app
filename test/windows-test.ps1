@@ -28,7 +28,7 @@ function Setup {
 	$t = Get-Date
 	$p = Start-Process "$PWD\Cutlist-Setup.exe" -PassThru; $null = $p.Handle
 	$p.WaitForExit(9000) | Out-Null; See 'setup'
-	if (-not $p.WaitForExit(400000)) { See 'stuck'; Check 'Setup ends by itself' $false; Stop-Process -Name 'Cutlist-Setup*' -Force; return }
+	if (-not $p.WaitForExit(240000)) { See 'stuck'; Check 'Setup ends by itself' $false; Stop-Process -Name 'Cutlist-Setup*' -Force; return }
 	"Setup took $([int]((Get-Date) - $t).TotalSeconds) s, code $($p.ExitCode)"
 	Check 'Setup ends by itself, without an error' ($p.ExitCode -eq 0)
 	Check 'Cutlist opens by itself' (Until 60 { Up })
