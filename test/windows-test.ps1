@@ -23,11 +23,14 @@ function See($name) {
 	} catch { "no picture: $_" }
 }
 function Launch { $p = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$d\Cutlist.ps1`"" -PassThru; if (-not $p.WaitForExit(200000)) { 'the launcher did not end'; $p.Kill() } }
-# a double-click: no arguments and nobody to press a button
+# a double-click, and Enter on its Install button; nobody to answer anything else
 function Setup {
 	$t = Get-Date
 	$p = Start-Process "$PWD\Cutlist-Setup.exe" -PassThru; $null = $p.Handle
-	$p.WaitForExit(9000) | Out-Null; See 'setup'
+	$keys = New-Object -ComObject WScript.Shell
+	Check 'the Install page is there' (Until 40 { $keys.AppActivate('Setup - Cutlist') }); See 'install-page'
+	$keys.SendKeys('{ENTER}')
+	$p.WaitForExit(6000) | Out-Null; See 'setup'
 	if (-not $p.WaitForExit(240000)) { See 'stuck'; Check 'Setup ends by itself' $false; Stop-Process -Name 'Cutlist-Setup*' -Force; return }
 	"Setup took $([int]((Get-Date) - $t).TotalSeconds) s"
 	Check 'Setup ends by itself' $true
