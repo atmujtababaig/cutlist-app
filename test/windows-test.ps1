@@ -48,6 +48,33 @@ function Complete {
 	Check 'nothing was downloaded' (-not (Select-String "$d\install.log" -Pattern 'Downloading|Installing' -Quiet))
 }
 
+function UpdateButton {
+	'--- the Update button'
+	$s = Ask; Check 'it knows its version' ($s.installed -and $s.version -eq $version)
+	[IO.File]::WriteAllText("$d\.cutlist-releases", 'http://localhost:9000')
+	& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$d\app\install\stop.ps1"; Launch
+	Check 'it sees the newer version' ((Ask '?now=1').newest -eq $next)
+	[IO.File]::WriteAllText("$PWD\which", 'stall')
+	Ask '' 'POST' | Out-Null
+	Check 'internet stops: it says so' (Until 25 { (Ask).phase -eq 'error' }); (Ask).error
+	[IO.File]::WriteAllText("$PWD\which", 'ok')
+	Ask '' 'POST' | Out-Null
+	Check 'downloaded' (Until 60 { (Ask).phase -eq 'ready' })
+	[IO.File]::WriteAllText("$PWD\studio-fake-worker.js", 'setInterval(() => {}, 1000)')
+	$worker = Start-Process node -ArgumentList 'studio-fake-worker.js' -PassThru -WindowStyle Hidden
+	$was = @(Srv)[0].ProcessId
+	Ask '/apply' 'POST' | Out-Null
+	Check 'an export is not cut off: it says so' (Until 60 { (Ask).error -match 'busy' }); (Ask).error
+	Check 'and Cutlist keeps running' (@(Srv)[0].ProcessId -eq $was -and (Ver) -eq $version)
+	$worker.Kill()
+	Ask '' 'POST' | Out-Null; $null = Until 60 { (Ask).phase -eq 'ready' }
+	$t = Get-Date; Ask '/apply' 'POST' | Out-Null
+	Check 'updated and back by itself' (Until 120 { (Ask).version -eq $next }); "took $([int]((Get-Date) - $t).TotalSeconds) s"
+	Check 'one server, a new one' (@(Srv).Count -eq 1 -and @(Srv)[0].ProcessId -ne $was)
+	Check 'project list kept' ((Get-Content "$d\app\projects.local.json" -Raw) -match 'keep')
+	if ($fails) { Get-Content "$d\install.log" }
+}
+
 # what a local "release page" hands out: v2 = this release with a higher number
 Expand-Archive cutlist-app.zip x
 $version = ((Get-Content x\cutlist\install\VERSION -Raw).Trim() -split ' ')[0]
@@ -96,30 +123,16 @@ if ($Scenario -eq 'old') {
 	Setup; Complete
 	Check 'project list kept' ((Get-Content "$d\app\projects.local.json" -Raw) -match 'keep')
 
-	'--- the Update button'
-	$s = Ask; Check 'it knows its version' ($s.installed -and $s.version -eq $version)
-	[IO.File]::WriteAllText("$d\.cutlist-releases", 'http://localhost:9000')
-	& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$d\app\install\stop.ps1"; Launch
-	Check 'it sees the newer version' ((Ask '?now=1').newest -eq $next)
-	[IO.File]::WriteAllText("$PWD\which", 'stall')
-	Ask '' 'POST' | Out-Null
-	Check 'internet stops: it says so' (Until 25 { (Ask).phase -eq 'error' }); (Ask).error
-	[IO.File]::WriteAllText("$PWD\which", 'ok')
-	Ask '' 'POST' | Out-Null
-	Check 'downloaded' (Until 60 { (Ask).phase -eq 'ready' })
-	[IO.File]::WriteAllText("$PWD\studio-fake-worker.js", 'setInterval(() => {}, 1000)')
-	$worker = Start-Process node -ArgumentList 'studio-fake-worker.js' -PassThru -WindowStyle Hidden
-	$was = @(Srv)[0].ProcessId
-	Ask '/apply' 'POST' | Out-Null
-	Check 'an export is not cut off: it says so' (Until 60 { (Ask).phase -eq 'error' }); (Ask).error
-	Check 'and Cutlist keeps running' (@(Srv)[0].ProcessId -eq $was -and (Ver) -eq $version)
-	$worker.Kill()
-	Ask '' 'POST' | Out-Null; $null = Until 60 { (Ask).phase -eq 'ready' }
-	$t = Get-Date; Ask '/apply' 'POST' | Out-Null
-	Check 'updated and back by itself' (Until 120 { (Ask).version -eq $next }); "took $([int]((Get-Date) - $t).TotalSeconds) s"
-	Check 'one server, a new one' (@(Srv).Count -eq 1 -and @(Srv)[0].ProcessId -ne $was)
-	Check 'project list kept' ((Get-Content "$d\app\projects.local.json" -Raw) -match 'keep')
-	if ($fails) { Get-Content "$d\install.log" }
+	UpdateButton
+}
+
+if ($Scenario -eq 'button') {
+	# only the Update button, without the Setup: a quick run while working on it
+	$d = 'C:\My Stuff\Cutlist'
+	Expand-Archive cutlist-app.zip o
+	& powershell.exe -NoProfile -ExecutionPolicy Bypass -File o\cutlist\install\windows.ps1 -Dest $d
+	[IO.File]::WriteAllText("$d\app\projects.local.json", $keep); Launch
+	UpdateButton
 }
 
 if ($Scenario -eq 'launcher') {
