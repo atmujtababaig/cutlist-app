@@ -1,0 +1,87 @@
+# Lives in the public release repo as .github/workflows/release.yml (install/publish.sh puts it
+# there). publish.sh uploads the zip as a pre-release and starts this: a Windows machine makes
+# Cutlist-Setup.exe from it, four Windows machines install and update with it, and only when all
+# of that works does it become the newest release that people get.
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { required: true }
+      publish: { type: boolean, default: true }
+permissions: { contents: write }
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  TAG: ${{ inputs.tag }}
+jobs:
+  setup:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Collect everything Cutlist needs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true; $ProgressPreference = 'SilentlyContinue'
+          mkdir dl, payload\runtime\bin | Out-Null
+          gh release download $env:TAG -p cutlist-app.zip -D dl
+          Expand-Archive dl\cutlist-app.zip payload
+          $node = (Select-String payload\cutlist\install\windows.ps1 -Pattern "NodeVersion = '([\d.]+)'").Matches[0].Groups[1].Value
+          $name = "node-v$node-win-x64"
+          curl.exe -fsSL --retry 5 -o dl\node.zip "https://nodejs.org/dist/v$node/$name.zip"
+          $sums = curl.exe -fsSL --retry 5 "https://nodejs.org/dist/v$node/SHASUMS256.txt"
+          $sum = (@($sums) -match "$name\.zip$")[0].Split(' ')[0]
+          if ((Get-FileHash dl\node.zip).Hash -ne $sum) { throw 'Node checksum' }
+          Expand-Archive dl\node.zip dl; Move-Item "dl\$name" payload\runtime\node
+          gh release download -R GyanD/codexffmpeg -p '*essentials_build.zip' -D dl\ff
+          Expand-Archive (Get-Item dl\ff\*.zip) dl\ffx
+          Get-ChildItem dl\ffx -Recurse -Include ffmpeg.exe, ffprobe.exe | Copy-Item -Destination payload\runtime\bin
+          gh release download -R yt-dlp/yt-dlp -p yt-dlp.exe -D payload\runtime\bin
+          gh release download -R astral-sh/python-build-standalone -p 'cpython-3.12.*-x86_64-pc-windows-msvc-install_only_stripped.tar.gz' -D dl\py
+          & "$env:SystemRoot\System32\tar.exe" -xzf (Get-Item dl\py\*.gz | Select-Object -First 1).FullName -C dl
+          Move-Item dl\python payload\runtime\py312
+          & payload\runtime\py312\python.exe -m pip install -q --no-warn-script-location faster-whisper msvc-runtime
+          $env:Path = "$PWD\payload\runtime\node;$env:Path"
+          Push-Location payload\cutlist; npm ci --no-audit --no-fund --loglevel=error; Pop-Location
+          Set-Content payload\cutlist\node_modules\.cutlist-lock (Get-FileHash payload\cutlist\package-lock.json -Algorithm SHA1).Hash -Encoding ascii
+          Move-Item payload\cutlist\node_modules payload\node_modules
+          Get-ChildItem payload, payload\runtime -Directory | ForEach-Object { '{0,6:n0} MB  {1}' -f ((Get-ChildItem $_ -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), $_.FullName }
+      - name: Make Cutlist-Setup.exe
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Select-Object -Last 3 }
+          & $iscc /Q "/DVersion=$($env:TAG.TrimStart('v'))" "/DPayload=$PWD\payload" "/O$PWD\out" payload\cutlist\install\windows-setup.iss
+          if ($LASTEXITCODE) { exit 1 }
+          Get-Item out\* | ForEach-Object { '{0} {1:n0} MB' -f $_.Name, ($_.Length / 1MB) }
+      - uses: actions/upload-artifact@v4
+        with: { name: setup, path: out/Cutlist-Setup.exe, compression-level: 0, retention-days: 3 }
+  test:
+    needs: setup
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy: { fail-fast: false, matrix: { scenario: [fresh, old, launcher, folder] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: setup, path: test }
+      - run: gh release download $env:TAG -p cutlist-app.zip -D test
+        shell: pwsh
+      - name: ${{ matrix.scenario }}
+        shell: powershell
+        working-directory: test
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows-test.ps1 -Scenario ${{ matrix.scenario }}
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'seen-${{ matrix.scenario }}', path: 'test/seen/*', retention-days: 3, if-no-files-found: ignore }
+  publish:
+    needs: [setup, test]
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: setup }
+      - run: |
+          gh release upload "$TAG" Cutlist-Setup.exe --clobber
+          gh release edit "$TAG" --prerelease=false --latest
